@@ -1,0 +1,735 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manchester Packet Builder</title>
+<style>
+:root{
+  --bg:#f6f7f9; --panel:#fff; --line:#d9dde3; --text:#1b1f24; --mute:#667085;
+  --accent:#1f5fd0; --accent-t:#fff; --info:#0b3d91; --ok:#0a7a32; --err:#b42318; --sel:#e6eefc; --code:#f1f3f6;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#15181d; --panel:#1d2127; --line:#343a43; --text:#e6e8eb; --mute:#98a2b3; --accent:#5b8def; --accent-t:#0d1420;
+        --info:#8fb3ff; --ok:#4cc27a; --err:#ff8a80; --sel:#26334d; --code:#14171b;}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 12px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px}
+section>h2{font-size:13px;margin:0 0 8px;color:var(--mute);font-weight:600;letter-spacing:.02em}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+.row:last-child{margin-bottom:0}
+label{color:var(--mute)}
+input[type=text]{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;min-width:0}
+input[type=text]:focus{outline:2px solid var(--accent);outline-offset:-1px}
+button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 12px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--accent-t);border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+.fname{color:var(--mute);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;word-break:break-all}
+.grid{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:12px}
+@media (max-width:760px){.grid{grid-template-columns:1fr}}
+#matches{height:130px;overflow:auto;border:1px solid var(--line);border-radius:6px;background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+#matches div{padding:1px 8px;cursor:pointer}
+#matches div:hover{background:var(--sel)}
+#info{white-space:pre-wrap;color:var(--info);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;min-height:3em}
+#info.bad{color:var(--err)}
+.pay{display:flex;align-items:center;gap:4px}
+.pay input{width:64px}
+.hint{color:var(--mute);font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:600}
+td.pl{white-space:normal;font-family:ui-monospace,Menlo,Consolas,monospace}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--sel)}
+tbody tr.sel{background:var(--sel)}
+td.err{color:var(--err)}
+.tblwrap{overflow:auto;max-height:240px;border:1px solid var(--line);border-radius:6px}
+.side{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+pre{margin:0;background:var(--code);border:1px solid var(--line);border-radius:6px;padding:8px 10px;max-height:340px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace}
+#editBanner{background:var(--sel);border:1px solid var(--accent);border-radius:6px;padding:6px 10px;margin-bottom:8px}
+#status{color:var(--ok)} #status.bad{color:var(--err)}
+#drop{outline:2px dashed var(--accent);outline-offset:-6px}
+</style>
+</head>
+<body>
+<main id="app">
+<h1>Manchester packet builder <span class="hint">— 選 COM_CODE，自動從 Excel 帶入 PSI / CMD / Sub-CMD，產生 send_packet 敘述</span></h1>
+
+<section>
+  <h2>檔案（也可以直接把檔案拖進這個頁面）</h2>
+  <div class="row">
+    <button id="bX">選擇 AI-instruction.xlsx…</button>
+    <span class="fname" id="nX">尚未載入</span>
+  </div>
+  <div class="row">
+    <button id="bV">選擇 Verilog (.v)…</button>
+    <button id="bL" disabled>從 .v 載入既有清單</button>
+    <span class="fname" id="nV">尚未載入</span>
+  </div>
+  <div class="row">
+    <label for="modName">Module name</label>
+    <select id="modSel" hidden></select>
+    <input type="text" id="modName" size="32" spellcheck="false" placeholder="（載入 .v 後自動帶入）" disabled>
+    <span class="hint" id="modInfo"></span>
+  </div>
+  <div class="hint">按 Write to Verilog 時，若此欄位和 .v 內的名稱不同，會把 <code>module</code> 宣告那一行改成新名稱。檔內其他地方或其他檔案（例如 TOP 的實例化、階層參照）若還在用舊名稱，需要自行修改。</div>
+  <input type="file" id="fX" accept=".xlsx" hidden>
+  <input type="file" id="fV" accept=".v,.sv,.vh,.txt" hidden>
+</section>
+
+<section id="formSec">
+  <h2>新增 / 修改 Packet</h2>
+  <div id="editBanner" hidden></div>
+  <div class="row">
+    <label for="code">COM_CODE</label><input type="text" id="code" size="30" autocomplete="off" spellcheck="false">
+    <label for="addr">Address</label><input type="text" id="addr" size="9" value="'h001" spellcheck="false"><span class="hint" id="addrInfo"></span>
+    <label for="idle">Idle bits</label><input type="text" id="idle" size="5" value="70">
+  </div>
+  <div class="grid">
+    <div id="matches"></div>
+    <div id="info"></div>
+  </div>
+  <div class="row" id="pays" style="margin-top:8px"></div>
+  <div class="row">
+    <button class="primary" id="bAdd">Add to list</button>
+    <button id="bUpd" disabled title="先在清單選一筆，按 Edit selected 載入後才能用">Update item</button>
+    <button id="bClr">Clear form</button>
+    <span class="hint">數字: 'h10 / 0x10 / 10（未加前綴視為 16 進位）；Idle bits 為 10 進位</span>
+  </div>
+</section>
+
+<section>
+  <h2>Packet 清單（依序送出；點一下選取，按 Edit selected 或雙擊該列，載入上方表單修改）</h2>
+  <div class="tblwrap"><table>
+    <thead><tr><th>#</th><th>COM_CODE</th><th>Addr</th><th>Idle</th><th>CMD</th><th>PSI</th><th>Payload</th><th>Pkts</th></tr></thead>
+    <tbody id="tb"></tbody>
+  </table></div>
+  <div class="side">
+    <button id="bEdit" class="primary">Edit selected</button><button id="bUp">Up</button><button id="bDn">Down</button><button id="bDel">Delete</button><button id="bAll">Clear all</button>
+  </div>
+</section>
+
+<section>
+  <h2>預覽：產生的 Verilog</h2>
+  <pre id="pv"></pre>
+  <div class="row" style="margin-top:8px">
+    <button id="bCopy">Copy statements</button>
+    <button class="primary" id="bWrite" disabled>Write to Verilog</button>
+    <span id="status"></span>
+  </div>
+  <div class="hint" id="wnote"></div>
+</section>
+</main>
+
+<script>
+'use strict';
+/* ===================================================================
+   Port of packet_gui.py (logic identical; GUI in HTML)
+   =================================================================== */
+const KIND_COLS = [['READ',[7,8,9]],['SET',[13,14,15]],['BURN',[19,20,21]]];
+const CODE_CHARS = 32;
+const BEGIN_MARK = '// >>> PACKET_GUI_BEGIN';
+const END_MARK   = '// <<< PACKET_GUI_END';
+const ITEM_TAG   = '// GUI_ITEM ';
+class ResolveError extends Error {}
+
+const toText = v => (v === null || v === undefined) ? '' : String(v);
+const norm = n => toText(n).trim().replace(/\s+/g,'_').toUpperCase();
+const fullmatch = (re,s) => new RegExp('^(?:'+re+')$').exec(s);
+const hex2 = v => v.toString(16).toUpperCase().padStart(2,'0');
+const pad = (s,n) => s.padEnd(n,' ');
+
+/* ---------- xlsx reader (zip + XML, no libraries) ---------- */
+async function zipIndex(buf){
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let e = -1;
+  for (let i = buf.byteLength-22; i >= Math.max(0, buf.byteLength-65557); i--)
+    if (dv.getUint32(i,true) === 0x06054b50){ e = i; break; }
+  if (e < 0) throw new Error('不是有效的 xlsx (zip) 檔，或檔案在傳輸時損毀。請核對 PC 與 Linux 上的檔案大小 / md5 是否相同，並以二進位模式重傳');
+  const n = dv.getUint16(e+10,true); let p = dv.getUint32(e+16,true);
+  const files = {};
+  for (let i=0;i<n;i++){
+    if (dv.getUint32(p,true) !== 0x02014b50) throw new Error('zip 目錄損毀：檔案在傳輸時被改壞，請以二進位模式重傳');
+    const method=dv.getUint16(p+10,true), crc=dv.getUint32(p+16,true), csize=dv.getUint32(p+20,true), usize=dv.getUint32(p+24,true);
+    const nl=dv.getUint16(p+28,true), el=dv.getUint16(p+30,true), cl=dv.getUint16(p+32,true), lho=dv.getUint32(p+42,true);
+    const name = new TextDecoder().decode(u8.subarray(p+46,p+46+nl));
+    files[name] = {method,crc,csize,usize,lho};
+    p += 46+nl+el+cl;
+  }
+  return files;
+}
+const CRC_T = (()=>{ const t=new Uint32Array(256); for(let n=0;n<256;n++){ let c=n; for(let k=0;k<8;k++) c=c&1?0xEDB88320^(c>>>1):c>>>1; t[n]=c>>>0; } return t; })();
+const crc32 = u8 => { let c=0xFFFFFFFF; for(let i=0;i<u8.length;i++) c=CRC_T[(c^u8[i])&255]^(c>>>8); return (c^0xFFFFFFFF)>>>0; };
+
+/* 純 JavaScript 的 inflate (raw deflate)，舊版瀏覽器沒有 DecompressionStream 時使用 */
+function inflateRaw(src){
+  let pos=0, bb=0, bc=0, out=new Uint8Array(Math.max(1024,src.length*4)), op=0;
+  const need = n => { if (op+n>out.length){ const o=new Uint8Array(Math.max(out.length*2,op+n)); o.set(out); out=o; } };
+  const bits = n => { while (bc<n){ if (pos>=src.length) throw new Error('壓縮資料不完整 (檔案可能損毀)'); bb|=src[pos++]<<bc; bc+=8; }
+                      const v=bb&((1<<n)-1); bb>>>=n; bc-=n; return v; };
+  const build = (lens,n) => { const count=new Uint16Array(16), sym=new Uint16Array(n), offs=new Uint16Array(16);
+    for (let i=0;i<n;i++) count[lens[i]]++; count[0]=0;
+    for (let i=1;i<15;i++) offs[i+1]=offs[i]+count[i];
+    for (let i=0;i<n;i++) if (lens[i]) sym[offs[lens[i]]++]=i; return {count,sym}; };
+  const decode = h => { let code=0, first=0, index=0;
+    for (let len=1; len<=15; len++){ code|=bits(1); const c=h.count[len];
+      if (code-c<first) return h.sym[index+(code-first)];
+      index+=c; first+=c; first<<=1; code<<=1; }
+    throw new Error('壓縮資料錯誤 (檔案可能損毀)'); };
+  const LB=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258],
+        LE=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0],
+        DB=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577],
+        DE=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13];
+  let fixed=null, last;
+  do {
+    last=bits(1); const type=bits(2);
+    if (type===0){
+      bb=0; bc=0; const len=src[pos]|(src[pos+1]<<8); pos+=4; need(len);
+      out.set(src.subarray(pos,pos+len),op); op+=len; pos+=len; continue;
+    }
+    let lit, dist;
+    if (type===1){
+      if (!fixed){ const l=new Uint8Array(288); for(let i=0;i<288;i++) l[i]=i<144?8:i<256?9:i<280?7:8;
+        fixed={lit:build(l,288), dist:build(new Uint8Array(30).fill(5),30)}; }
+      lit=fixed.lit; dist=fixed.dist;
+    } else if (type===2){
+      const nlen=bits(5)+257, ndist=bits(5)+1, ncode=bits(4)+4;
+      const ORD=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15], cl=new Uint8Array(19);
+      for (let i=0;i<ncode;i++) cl[ORD[i]]=bits(3);
+      const ch=build(cl,19), lens=new Uint8Array(nlen+ndist); let i=0;
+      while (i<nlen+ndist){
+        const s=decode(ch);
+        if (s<16) lens[i++]=s;
+        else { let prev=0, rep;
+          if (s===16){ prev=lens[i-1]; rep=3+bits(2); } else if (s===17) rep=3+bits(3); else rep=11+bits(7);
+          while (rep--) lens[i++]=prev; }
+      }
+      lit=build(lens.subarray(0,nlen),nlen); dist=build(lens.subarray(nlen),ndist);
+    } else throw new Error('壓縮資料錯誤 (檔案可能損毀)');
+    for (;;){
+      const s=decode(lit);
+      if (s<256){ need(1); out[op++]=s; }
+      else if (s===256) break;
+      else { const k=s-257, len=LB[k]+bits(LE[k]), d=decode(dist), off=DB[d]+bits(DE[d]);
+        need(len); for (let j=0;j<len;j++){ out[op]=out[op-off]; op++; } }
+    }
+  } while (!last);
+  return out.subarray(0,op);
+}
+
+async function zipRead(buf, f){
+  const dv = new DataView(buf);
+  if (dv.getUint32(f.lho,true) !== 0x04034b50) throw new Error('zip 檔頭損毀：檔案在傳輸時被改壞，請以二進位模式重傳');
+  const start = f.lho + 30 + dv.getUint16(f.lho+26,true) + dv.getUint16(f.lho+28,true);
+  const data = new Uint8Array(buf, start, f.csize);
+  let out = null;
+  if (f.method === 0) out = data;
+  else if (f.method === 8){
+    if (typeof DecompressionStream !== 'undefined'){
+      try{
+        const s = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        out = new Uint8Array(await new Response(s).arrayBuffer());
+      }catch(_){ out = null; }          // 舊版瀏覽器不支援 -> 用內建解壓縮
+    }
+    if (!out) out = inflateRaw(data);
+  } else throw new Error('不支援的 zip 壓縮方式 '+f.method);
+  if (out.length !== f.usize || crc32(out) !== f.crc)
+    throw new Error('xlsx 內容檢查碼不符：檔案在傳輸時被改壞（常見原因是 FTP 用了文字 / ASCII 模式），請以二進位模式重傳');
+  return out;
+}
+const xml = u8 => {
+  const d = new DOMParser().parseFromString(new TextDecoder().decode(u8),'application/xml');
+  if (d.getElementsByTagName('parsererror').length) throw new Error('XML 解析失敗');
+  return d;
+};
+const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const els = (node,name) => Array.from(node.getElementsByTagNameNS('*',name));
+
+async function loadSheet(buf){
+  const z = await zipIndex(buf);
+  const need = n => { if(!z[n]) throw new Error('xlsx 內找不到 '+n); return zipRead(buf,z[n]); };
+  const wb = xml(await need('xl/workbook.xml'));
+  const rid = els(wb,'sheet')[0].getAttributeNS(NS_R,'id');
+  const rels = xml(await need('xl/_rels/workbook.xml.rels'));
+  let target = els(rels,'Relationship').filter(x=>x.getAttribute('Id')===rid)[0].getAttribute('Target').replace(/^\//,'');
+  const sheetPath = target.startsWith('xl/') ? target : 'xl/'+target;
+  const shared = [];
+  if (z['xl/sharedStrings.xml']){
+    const ss = xml(await zipRead(buf,z['xl/sharedStrings.xml']));
+    for (const si of els(ss,'si')){
+      let s = '';
+      for (const ch of Array.from(si.children)){
+        if (ch.localName==='t') s += ch.textContent;
+        else if (ch.localName==='r') for (const t of Array.from(ch.children)) if (t.localName==='t') s += t.textContent;
+      }
+      shared.push(s);
+    }
+  }
+  const sh = xml(await need(sheetPath));
+  const cells = new Map(); let maxRow = 0;
+  for (const c of els(sh,'c')){
+    const m = /^([A-Z]+)(\d+)$/.exec(c.getAttribute('r')); if(!m) continue;
+    let col = 0; for (const ch of m[1]) col = col*26 + ch.charCodeAt(0)-64;
+    const row = +m[2], t = c.getAttribute('t');
+    const v = Array.from(c.children).find(x=>x.localName==='v');
+    let val;
+    if (t==='inlineStr'){
+      const is = Array.from(c.children).find(x=>x.localName==='is');
+      val = els(is,'t').map(x=>x.textContent).join('');
+    } else if (!v || v.textContent==='') continue;
+    else if (t==='s') val = shared[+v.textContent];
+    else if (t==='str' || t==='e') val = v.textContent;
+    else if (t==='b') val = v.textContent==='1';
+    else val = parseFloat(v.textContent);
+    cells.set(row+','+col, val);
+    maxRow = Math.max(maxRow,row);
+  }
+  return {maxRow, get:(r,c)=>{const v=cells.get(r+','+c); return v===undefined?null:v;}};
+}
+
+function hexCell(v){
+  if (v===null || typeof v==='boolean') return null;
+  const s = toText(v).trim();
+  return fullmatch('[0-9A-Fa-f]{1,2}',s) ? parseInt(s,16) : null;
+}
+function intCell(v){
+  if (v===null || typeof v==='boolean') return null;
+  const s = toText(v).trim(); if (!s) return null;
+  const f = Number(s); return Number.isFinite(f) ? Math.trunc(f) : null;
+}
+function category(kinds){
+  const cmds = new Set(); for (const l of kinds.values()) for (const s of l) cmds.add(s.cmd);
+  if ([...cmds].some(c=>![0x41,0x42,0x43].includes(c))) return 'SPECIAL';
+  if (kinds.has('READ') && kinds.has('SET')) return 'READ/SET';
+  if (kinds.has('READ')) return 'READ-only';
+  return 'OTHER';
+}
+async function loadTable(buf){
+  const ws = await loadSheet(buf);
+  const table = new Map(); let cur = null;
+  for (let r=3; r<=ws.maxRow; r++){
+    const a = ws.get(r,1);
+    if (a!==null && toText(a).trim()){
+      if (toText(a).toUpperCase().includes('[CONTINUE]')){ cur = null; continue; }
+      cur = norm(a);
+      if (!table.has(cur)) table.set(cur,{row:r,kinds:new Map(),category:''});
+    }
+    if (cur===null) continue;
+    for (const [kind,[cc,pc,sc]] of KIND_COLS){
+      const cmd = hexCell(ws.get(r,cc)), psi = intCell(ws.get(r,pc));
+      if (cmd===null || psi===null) continue;
+      const raw = ws.get(r,sc), sub = hexCell(raw);
+      const sub_text = raw===null ? null : toText(raw).trim();
+      if ([0x41,0x42,0x43].includes(cmd) && sub===null) continue;
+      const k = table.get(cur).kinds;
+      if (!k.has(kind)) k.set(kind,[]);
+      k.get(kind).push({row:r,kind,cmd,psi,sub,sub_text});
+    }
+  }
+  for (const [k,v] of [...table]) if (!v.kinds.size) table.delete(k);
+  for (const v of table.values()) v.category = category(v.kinds);
+  return table;
+}
+const codeList = table => {
+  const out = [];
+  for (const [name,v] of table){
+    if (v.kinds.size===1) out.push(name); else for (const k of v.kinds.keys()) out.push(k+'_'+name);
+  }
+  return out;
+};
+function resolve(table, code){
+  const key = norm(code);
+  if (!key) throw new ResolveError('請輸入 COM_CODE');
+  if (table.has(key)){
+    const kinds = table.get(key).kinds;
+    if (kinds.size===1){ const k=[...kinds.keys()][0]; return {key,base:key,kind:k,specs:kinds.get(k),category:table.get(key).category}; }
+    const ks=[...kinds.keys()];
+    throw new ResolveError(`'${key}' 同時有 ${ks.join('/')} 指令，請加前綴，例如 ${ks.map(k=>k+'_'+key).join(' 或 ')}`);
+  }
+  for (const [k] of KIND_COLS){
+    if (key.startsWith(k+'_')){
+      const base = key.slice(k.length+1);
+      if (table.has(base)){
+        if (table.get(base).kinds.has(k)) return {key,base,kind:k,specs:table.get(base).kinds.get(k),category:table.get(base).category};
+        throw new ResolveError(`'${base}' 在 Excel 裡沒有 ${k} 指令`);
+      }
+    }
+  }
+  throw new ResolveError(`找不到 COM_CODE '${key}'`);
+}
+const userCount = s => Math.max(s.psi - (s.sub!==null ? 1 : 0), 0);
+function payloadLabels(s){
+  const first = s.sub!==null ? 1 : 0, out = [];
+  for (let i=0;i<userCount(s);i++){
+    let lab = 'pay'+(first+i);
+    if (s.sub===null && i===0 && s.sub_text && s.sub_text!=='-') lab += ` (${s.sub_text})`;
+    out.push(lab);
+  }
+  return out;
+}
+function describe(r){
+  const L = r.specs.map(s=>{
+    const sub = s.sub!==null ? `pay0=0x${hex2(s.sub)}(Sub-CMD)` : '無 Sub-CMD';
+    const mode = s.psi===0 ? 'send_packet_nopay' : 'send_packet';
+    return `${r.kind}  CMD=0x${hex2(s.cmd)}  PSI=${s.psi}(n_pay=${s.psi})  ${sub}  -> ${mode}   [Excel 第 ${s.row} 列]`;
+  });
+  L.push(`分類: ${r.category}    使用者需填 payload: ${payloadLabels(r.specs[0]).join(', ') || '無'}`);
+  return L.join('\n');
+}
+
+/* ---------- number parsing ---------- */
+function parseNum(s){
+  const t = toText(s).trim().replace(/_/g,'');
+  if (!t) throw new Error('空白');
+  let m = fullmatch("(\\d+)?'([hHbBdDoO])([0-9a-fA-F]+)",t);
+  if (m){
+    const base = {h:16,b:2,d:10,o:8}[m[2].toLowerCase()];
+    const ok = {16:/^[0-9a-f]+$/i,2:/^[01]+$/,10:/^[0-9]+$/,8:/^[0-7]+$/}[base];
+    if (!ok.test(m[3])) throw new Error(`無法解讀數字 '${s}'`);
+    return parseInt(m[3],base);
+  }
+  if (fullmatch('0[xX][0-9a-fA-F]+',t)) return parseInt(t,16);
+  if (fullmatch('0[bB][01]+',t)) return parseInt(t.slice(2),2);
+  if (fullmatch('[hH][0-9a-fA-F]+',t)) return parseInt(t.slice(1),16);
+  if (fullmatch('[0-9a-fA-F]+',t)) return parseInt(t,16);
+  throw new Error(`無法解讀數字 '${s}'`);
+}
+
+/* ---------- items -> Verilog ---------- */
+function expandItem(table,item){
+  const r = resolve(table,item.code);
+  const counts = new Set(r.specs.map(userCount));
+  if (counts.size!==1) throw new ResolveError('Excel 資料不一致: 同一指令各列需要的 payload 數量不同');
+  const need = [...counts][0], user = (item.pay||[]).slice();
+  if (user.length!==need)
+    throw new ResolveError(`${r.key} 需要 ${need} 個 payload (${payloadLabels(r.specs[0]).join(', ') || '無'})，目前 ${user.length} 個`);
+  if (!(item.addr>=0 && item.addr<=1023)) throw new ResolveError('Address 超出範圍 0..0x3FF');
+  if (item.idle<0) throw new ResolveError('Idle bits 不可為負');
+  if (user.some(v=>!(v>=0&&v<=255))) throw new ResolveError('payload 必須是 0..0xFF');
+  if (r.key.length>CODE_CHARS) throw new ResolveError(`COM_CODE 超過 ${CODE_CHARS} 個字元`);
+  const pkts = r.specs.map((s,i)=>{
+    if (s.cmd>0x7F || s.psi>7) throw new ResolveError('Excel 的 CMD/PSI 超出欄位寬度 (CMD 7 bit, PSI 3 bit)');
+    return {code:r.key,kind:r.kind,spec:s,idx:i+1,total:r.specs.length,addr:item.addr,idle:item.idle,
+            pays:(s.sub!==null?[s.sub]:[]).concat(user)};
+  });
+  return [r,pkts];
+}
+const bin = (v,w) => v.toString(2).padStart(w,'0');
+function fmtPacket(p){
+  const s=p.spec, n=s.psi, ab=bin(p.addr,10), cb=bin(s.cmd,7);
+  const tag = p.total===1 ? '' : `  (${p.idx}/${p.total})`;
+  const L = [];
+  L.push(`    ${n===0?'send_packet_nopay':'send_packet'}( // ${p.code}${tag}`);
+  L.push('        '+pad(p.idle+',',18)+'// idle bits');
+  L.push('        '+pad(`10'b${ab.slice(0,2)}_${ab.slice(2,6)}_${ab.slice(6,10)},`,18)+`// Addr = 0x${p.addr.toString(16).toUpperCase().padStart(3,'0')}`);
+  L.push('        '+pad(`3'b${bin(n,3)},`,18)+`// PSI  = ${n}`);
+  L.push('        '+pad(`7'b${cb.slice(0,3)}_${cb.slice(3,7)},`,18)+`// CMD  = 0x${hex2(s.cmd)} ${p.kind}`);
+  if (n===0) L.push(`        "${p.code}"`);
+  else {
+    L.push(`        "${p.code}",`);
+    L.push('        '+pad(n+',',18)+`// ${n} payload bytes`);
+    const names = p.pays.map((v,i)=>`PAY${i}=0x${hex2(v)}${(i===0&&s.sub!==null)?'(Sub-CMD)':''}`);
+    const first = p.pays.map(v=>`8'h${hex2(v)}`).join(', ')+',';
+    L.push('        '+pad(first,40)+'// '+names.join(' '));
+    const rest = 8-n;
+    if (rest>0) L.push('        '+Array(rest).fill("8'h00").join(','));
+    else L[L.length-1] = L[L.length-1].replace(first, ()=>first.replace(/,$/,''));
+  }
+  L.push('    );');
+  return L.join('\n');
+}
+const jsonAscii = o => JSON.stringify(o).replace(/[\u007f-￿]/g, c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+function buildBlock(items,table,xlsxName){
+  const out = [`    ${BEGIN_MARK}  (auto-generated by packet_gui.py from ${xlsxName} -- 請用 GUI 修改，勿手改)`];
+  const errors = []; let nPk = 0;
+  items.forEach((item,i)=>{
+    out.push(`    // [${i+1}] ${item.code}`);
+    out.push('    '+ITEM_TAG+jsonAscii({code:item.code,addr:item.addr,idle:item.idle,pay:(item.pay||[]).slice()}));
+    let pkts;
+    try { pkts = expandItem(table,item)[1]; }
+    catch(e){
+      if (!(e instanceof ResolveError)) throw e;
+      errors.push(`[${i+1}] ${item.code}: ${e.message}`); out.push(`    // ERROR: ${e.message}`); return;
+    }
+    for (const p of pkts){ out.push(fmtPacket(p)); nPk++; }
+  });
+  out.push('    '+END_MARK);
+  return [out.join('\n')+'\n', errors, nPk];
+}
+
+/* ---------- patch Verilog ---------- */
+const MARK_RE = () => /^[ \t]*\/\/ >>> PACKET_GUI_BEGIN.*?^[ \t]*\/\/ <<< PACKET_GUI_END[^\n]*\n/ms;
+function patchVerilog(text,block){
+  text = text.replace(/(input\s*)\[8\*\d+:1\](\s*CMD_CODE\s*;)/g, (_,a,b)=>`${a}[8*${CODE_CHARS}:1]${b}`);
+  const mm = MARK_RE().exec(text);
+  if (mm) return text.slice(0,mm.index)+block+text.slice(mm.index+mm[0].length);
+  const mp = /PAT_START\s*=\s*1'b1\s*;[^\n]*\n/.exec(text);
+  if (!mp) throw new Error("找不到 PAT_START=1'b1; (主 initial 區塊)，無法決定插入位置");
+  let start = mp.index+mp[0].length;
+  const rep = /[ \t]*repeat\([^\n]*\)\s*@\(posedge ICLK\)\s*;[^\n]*\n/y; rep.lastIndex = start;
+  const mr = rep.exec(text); if (mr) start = rep.lastIndex;
+  const end = /^[ \t]*\$display\("\\n=== All/gm; end.lastIndex = start;
+  const me = end.exec(text);
+  if (!me) throw new Error('找不到 $display("\\n=== All ... TX packets done") 行，無法決定插入位置');
+  return text.slice(0,start)+block+'\n'+text.slice(me.index);
+}
+function applyBlock(text,block){            // 保留原檔換行樣式
+  const crlf = text.includes('\r\n');
+  let out = patchVerilog(text.replace(/\r\n/g,'\n'),block);
+  if (crlf) out = out.replace(/\n/g,'\r\n');
+  return out;
+}
+function itemsFromVerilog(text){
+  const m = MARK_RE().exec(text); if(!m) return [];
+  const items = [];
+  for (let line of m[0].split(/\r?\n/)){
+    line = line.trim();
+    if (line.startsWith(ITEM_TAG)) items.push(JSON.parse(line.slice(ITEM_TAG.length)));
+  }
+  return items;
+}
+
+/* ===================================================================
+   UI
+   =================================================================== */
+const $ = id => document.getElementById(id);
+const S = {table:new Map(), items:[], resolved:null, sel:null, editing:null, xName:'AI-instruction.xlsx', xLoaded:false,
+           mods:[], vText:null, vName:'', vHandle:null, backedUp:new Set(), block:'', errors:[], nPk:0, payVals:Array(8).fill('')};
+
+function status(msg,bad){ const e=$('status'); e.textContent=msg; e.className=bad?'bad':''; }
+const errMsg = e => e && e.message ? e.message : String(e);
+
+async function loadXlsx(file){
+  try{
+    S.table = await loadTable(await file.arrayBuffer());
+    S.xName = file.name; S.xLoaded = true; $('nX').textContent = file.name;
+    status(`Excel 載入完成: ${S.table.size} 個指令名稱`);
+    onCode(); refresh();
+  }catch(e){
+    const hint = (e instanceof RangeError || e instanceof TypeError)
+      ? '檔案內容異常，多半是傳輸時被改壞（例如 FTP 文字 / ASCII 模式），請以二進位模式重傳，並核對檔案大小 / md5' : errMsg(e);
+    status('無法讀取 Excel: '+hint, true);
+  }
+}
+const IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
+const escRe = x => x.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+function findModules(text){
+  const out=[], re=/^[ \t]*module[ \t]+([A-Za-z_][A-Za-z0-9_$]*)/gm; let m;
+  while ((m=re.exec(text))) out.push(m[1]);
+  return out;
+}
+function renameModule(text,oldN,newN){            // 只改 module 宣告那一行 (換行樣式不動)
+  const re = new RegExp('^([ \\t]*module[ \\t]+)'+escRe(oldN)+'(?![A-Za-z0-9_$])','m');
+  if (!re.test(text)) throw new Error(`找不到 module ${oldN} 的宣告`);
+  return text.replace(re,(_,a)=>a+newN);
+}
+function countName(text,name){                      // 檔內還剩幾處用到這個名稱 (整字比對)
+  const re = new RegExp('(^|[^A-Za-z0-9_$])'+escRe(name)+'(?![A-Za-z0-9_$])','gm');
+  return (text.match(re)||[]).length;
+}
+function curModule(){ return S.mods.length>1 ? $('modSel').value : S.mods[0]; }
+function refreshMods(keep){
+  S.mods = findModules(S.vText);
+  const sel=$('modSel'), inp=$('modName'); sel.textContent='';
+  if (!S.mods.length){ inp.value=''; inp.disabled=true; sel.hidden=true; $('modInfo').textContent='找不到 module 宣告'; return; }
+  S.mods.forEach(n=>{ const o=document.createElement('option'); o.value=n; o.textContent=n; sel.appendChild(o); });
+  const pick = (keep && S.mods.includes(keep)) ? keep : S.mods[0];
+  sel.value = pick; sel.hidden = S.mods.length<2; inp.disabled=false; inp.value = pick;
+  $('modInfo').textContent = S.mods.length>1 ? '檔內有多個 module：左邊選要改名的，右邊填新名稱' : '';
+}
+function setV(text,name,handle){
+  S.vText=text; S.vName=name; S.vHandle=handle||null;
+  $('nV').textContent = name; $('bL').disabled = false; $('bWrite').disabled = false;
+  const items = itemsFromVerilog(text);
+  if (items.length){ S.items = items; S.editing = null; status(`已從 .v 載入 ${items.length} 筆`); }
+  else status('.v 內尚無 PACKET_GUI 區塊 (第一次寫入時會自動建立)');
+  refreshMods(); noteUpdate(); refresh();
+}
+function noteUpdate(){
+  $('wnote').textContent = S.vHandle
+    ? '按 Write to Verilog 會直接寫回你選的檔案（第一次會另外下載一份 .bak 備份）。'
+    : (S.vText!==null ? '此瀏覽器無法直接覆寫檔案：按 Write to Verilog 會下載修改後的 .v，請自行覆蓋原檔。' : '');
+}
+async function readV(file,handle){
+  try{
+    const buf = await file.arrayBuffer();
+    let text;
+    try{ text = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buf); }
+    catch(_){ throw new Error(file.name+' 不是 UTF-8 編碼，請先轉成 UTF-8 (例如: iconv -f BIG5 -t UTF-8 檔名 > 新檔名)'); }
+    setV(text,file.name,handle);
+  }catch(e){ status(errMsg(e),true); }
+}
+async function pickV(){
+  if (window.showOpenFilePicker){
+    try{
+      const [h] = await showOpenFilePicker({types:[{description:'Verilog',accept:{'text/plain':['.v','.sv','.vh']}}]});
+      return readV(await h.getFile(),h);
+    }catch(e){ if (e.name==='AbortError') return; /* 其他錯誤 -> 退回一般選檔 */ }
+  }
+  $('fV').click();
+}
+
+/* ---- form ---- */
+function onAddr(){
+  try{ const v=parseNum($('addr').value); $('addrInfo').textContent=`= 0x${v.toString(16).toUpperCase().padStart(3,'0')} (${v})`; }
+  catch(_){ $('addrInfo').textContent='?'; }
+}
+function onCode(){
+  const code = $('code').value, key = norm(code);
+  const all = codeList(S.table);
+  const matches = key ? all.filter(c=>c.includes(key)) : all;
+  const box = $('matches'); box.textContent='';
+  for (const c of matches.slice(0,300)){
+    const d=document.createElement('div'); d.textContent=c;
+    d.onclick=()=>{ $('code').value=c; onCode(); }; box.appendChild(d);
+  }
+  S.resolved=null; let labels=[]; const info=$('info'); info.className='';
+  if (!S.table.size) info.textContent='請先載入 Excel';
+  else if (!key) info.textContent='';
+  else try{
+    const r = resolve(S.table,code);
+    if (new Set(r.specs.map(userCount)).size!==1) throw new ResolveError('Excel 資料不一致');
+    S.resolved=r; labels=payloadLabels(r.specs[0]); info.textContent=describe(r);
+  }catch(e){ if(!(e instanceof ResolveError)) throw e; info.textContent='✗ '+e.message; info.className='bad'; }
+  showPay(labels);
+}
+function showPay(labels){
+  const box=$('pays'); box.textContent='';
+  labels.forEach((t,i)=>{
+    const w=document.createElement('span'); w.className='pay';
+    const l=document.createElement('label'); l.textContent=t;
+    const inp=document.createElement('input'); inp.type='text'; inp.value=S.payVals[i]; inp.spellcheck=false;
+    inp.oninput=()=>{S.payVals[i]=inp.value;};
+    w.append(l,inp); box.appendChild(w);
+  });
+}
+function readForm(){
+  const r=S.resolved; if(!r) throw new ResolveError('COM_CODE 無法辨識，請看上方提示');
+  let addr; try{ addr=parseNum($('addr').value);}catch(e){ throw new ResolveError('Address: '+e.message); }
+  const idleS=$('idle').value.trim(); if(!/^-?\d+$/.test(idleS)) throw new ResolveError('Idle bits 必須是整數');
+  const pay=[];
+  payloadLabels(r.specs[0]).forEach((lab,i)=>{ try{ pay.push(parseNum(S.payVals[i])); }catch(_){ throw new ResolveError(`請填入 ${lab} (0..FF)`); } });
+  const item={code:r.key,addr,idle:parseInt(idleS,10),pay};
+  expandItem(S.table,item); return item;
+}
+function warn(e){ if(e instanceof ResolveError) status(e.message,true); else throw e; }
+function onAdd(){ try{ S.items.push(readForm()); status(''); refresh(); }catch(e){ warn(e);} }
+function onUpdate(){
+  const i=S.editing;
+  if (i===null || i>=S.items.length){ status('請先在清單選一筆，按 Edit selected（或雙擊該列）載入後再修改',true); return; }
+  try{ S.items[i]=readForm(); S.editing=null; refresh(i); status(`已更新第 ${i+1} 筆`); }catch(e){ warn(e);}
+}
+function onClearForm(){ $('code').value=''; S.editing=null; S.payVals=Array(8).fill(''); onCode(); refresh(S.sel); }
+function loadToForm(i){
+  const it=S.items[i]; S.sel=i; S.editing=i;
+  S.payVals=Array(8).fill(''); (it.pay||[]).forEach((b,k)=>S.payVals[k]=hex2(b));
+  $('code').value=it.code; $('addr').value="'h"+it.addr.toString(16).toUpperCase().padStart(3,'0'); $('idle').value=String(it.idle);
+  onAddr(); onCode(); refresh(i); status('');
+  $('formSec').scrollIntoView({behavior:'smooth',block:'start'}); $('addr').focus(); $('addr').select();
+}
+function onEdit(){
+  if (S.sel===null || S.sel>=S.items.length){ status('請先點選清單中要修改的一筆',true); return; }
+  loadToForm(S.sel);
+}
+function selectRow(i){ S.sel=i; Array.from($('tb').children).forEach((tr,k)=>tr.classList.toggle('sel',k===i)); }
+function move(d){
+  const i=S.sel, j=i+d; if(i===null||j<0||j>=S.items.length) return;
+  [S.items[i],S.items[j]]=[S.items[j],S.items[i]];
+  if (S.editing===i) S.editing=j; else if (S.editing===j) S.editing=i;
+  S.sel=j; refresh(j);
+}
+function updateEditUI(){
+  if (S.editing!==null && S.editing>=S.items.length) S.editing=null;
+  const ed=S.editing, bn=$('editBanner');
+  $('bUpd').disabled = ed===null;
+  bn.hidden = ed===null;
+  if (ed!==null) bn.textContent=`正在編輯清單第 ${ed+1} 筆：${S.items[ed].code}　→ 修改後按 Update item 套用；按 Clear form 取消編輯（Add to list 則會另外新增一筆）`;
+}
+function refresh(select){
+  if (select!==undefined) S.sel=select;
+  const tb=$('tb'); tb.textContent='';
+  S.items.forEach((it,i)=>{
+    let cells;
+    try{
+      const [r,pk]=expandItem(S.table,it), s=r.specs[0];
+      cells=[i+1,it.code,'0x'+it.addr.toString(16).toUpperCase().padStart(3,'0'),it.idle,`0x${hex2(s.cmd)} ${r.kind}`,s.psi,pk[0].pays.map(hex2).join(' '),pk.length];
+    }catch(e){
+      cells=[i+1,it.code,'0x'+(it.addr>>>0).toString(16).toUpperCase().padStart(3,'0'),it.idle,'?','?','ERROR: '+errMsg(e),0];
+    }
+    const tr=document.createElement('tr'); if(i===S.sel) tr.className='sel';
+    cells.forEach((c,k)=>{ const td=document.createElement('td'); td.textContent=c; if(k===6) td.className='pl'+(String(c).startsWith('ERROR')?' err':''); tr.appendChild(td); });
+    tr.onclick=()=>selectRow(i);
+    tr.ondblclick=()=>loadToForm(i);
+    tb.appendChild(tr);
+  });
+  updateEditUI();
+  const [block,errs,n]=buildBlock(S.items,S.table,S.xName);
+  S.block=block; S.errors=errs; S.nPk=n; $('pv').textContent=block;
+}
+async function copyText(t){
+  try{ await navigator.clipboard.writeText(t); }
+  catch(_){ const a=document.createElement('textarea'); a.value=t; document.body.appendChild(a); a.select(); document.execCommand('copy'); a.remove(); }
+}
+function download(name,text){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+  a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+async function onWrite(){
+  if (S.vText===null){ status('請先載入 Verilog 檔',true); return; }
+  if (S.errors.length){ status('清單有錯誤: '+S.errors.join(' | '),true); return; }
+  try{
+    let out = applyBlock(S.vText,S.block), note = '', renamed = null;
+    const orig = S.vText, want = $('modName').value.trim();
+    if (S.mods.length && want){
+      const cur = curModule();
+      if (want !== cur){
+        if (!IDENT.test(want)) throw new Error(`Module name 不合法: '${want}' (只能用英文字母、數字、_、$，且不能以數字開頭)`);
+        if (S.mods.includes(want)) throw new Error(`檔內已經有名為 ${want} 的 module`);
+        out = renameModule(out,cur,want); renamed = want;
+        const left = countName(out,cur);
+        note = ` | module ${cur} -> ${want}` + (left ? `（檔內還有 ${left} 處出現舊名稱 ${cur}，多半是註解或階層參照，請確認）` : '');
+      }
+    }
+    if (S.vHandle){
+      if (!S.backedUp.has(S.vName)){ download(S.vName+'.bak',orig); S.backedUp.add(S.vName); }
+      const w = await S.vHandle.createWritable(); await w.write(new Blob([out],{type:'text/plain'})); await w.close();
+      S.vText = out; refreshMods(renamed);
+      status(`已寫入 ${S.vName} : ${S.items.length} 筆指令 / ${S.nPk} 個 packet (原檔另存 ${S.vName}.bak)${note}`);
+    } else {
+      download(S.vName,out); S.vText = out; refreshMods(renamed);
+      status(`已下載修改後的 ${S.vName} : ${S.items.length} 筆指令 / ${S.nPk} 個 packet (請覆蓋原檔)${note}`);
+    }
+  }catch(e){ status(errMsg(e),true); }
+}
+
+/* ---- wiring ---- */
+$('bX').onclick=()=>$('fX').click();
+$('bV').onclick=pickV;
+$('fX').onchange=e=>{ if(e.target.files[0]) loadXlsx(e.target.files[0]); e.target.value=''; };
+$('fV').onchange=e=>{ if(e.target.files[0]) readV(e.target.files[0],null); e.target.value=''; };
+$('bL').onclick=()=>{ if(S.vText!==null){ const it=itemsFromVerilog(S.vText); S.items=it; S.editing=null; status(it.length?`已從 .v 載入 ${it.length} 筆`:'.v 內尚無 PACKET_GUI 區塊'); refresh(null); } };
+$('code').oninput=onCode; $('addr').oninput=onAddr;
+$('bEdit').onclick=onEdit; $('bAdd').onclick=onAdd; $('bUpd').onclick=onUpdate; $('bClr').onclick=onClearForm;
+$('bUp').onclick=()=>move(-1); $('bDn').onclick=()=>move(1);
+$('bDel').onclick=()=>{ if(S.sel!==null){ if(S.editing===S.sel) S.editing=null; else if(S.editing!==null && S.editing>S.sel) S.editing--; S.items.splice(S.sel,1); S.sel=null; refresh(); } };
+$('bAll').onclick=()=>{ if(S.items.length && confirm('清除整個 packet 清單?')){ S.items=[]; S.sel=null; S.editing=null; refresh(); } };
+$('bCopy').onclick=async()=>{ await copyText(S.block); status('已複製到剪貼簿'); };
+$('bWrite').onclick=onWrite;
+$('modSel').onchange=()=>{ $('modName').value=$('modSel').value; };
+
+const app=$('app');
+['dragenter','dragover'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault(); app.id='app'; document.body.id='drop';}));
+['dragleave','drop'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault(); document.body.id='';}));
+document.addEventListener('drop',async e=>{
+  for (const f of e.dataTransfer.files){
+    if (/\.xlsx$/i.test(f.name)) await loadXlsx(f); else if (/\.(v|sv|vh)$/i.test(f.name)) await readV(f,null);
+  }
+});
+onAddr(); onCode(); refresh(); noteUpdate();
+</script>
+</body>
+</html>
