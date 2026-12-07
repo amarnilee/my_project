@@ -30,7 +30,7 @@
 //   Monitor 2 收到 DUT 反饋的 READ(0x41) 時，與「同 Address」的 model 逐 byte 比較，
 //   印出 compare OK / ERROR 與兩邊的資料；沒 SET 過 → NO REFERENCE；READ 沒有反饋 → NO DUT FEEDBACK error。
 // =============================================================================
-///////////////////  HERE WE SOMETHING to let GITHUB reserve old versions
+
 `timescale 1ns/1ps
 //`define TestMode2
 `define SET_LOADFILE
@@ -400,6 +400,15 @@ endtask
     parameter RM_GRP_BASE = 1008;          // GRP[1] 的 Address
     parameter RM_NGRP     = 15;            // GRP[1..15] → Address 1008..1022
     parameter [6:0] RM_MCAT_CMD = 7'h0D;   // MCAT_GROUPS 的 CMD (Excel)
+    //   INIT / PING: INIT 讓各 DUT 產生自己的 Address，INIT FB 的 Address = 「最後一顆 DUT」的 Address (記在 rm_last_addr)。
+    //     PING 視為一種 READ: 必須有反饋，而且反饋的 Address 必須等於 INIT FB 的 Address，否則報 compare ERROR。
+    //     PING 反饋之前沒有收到 INIT FB → NO REFERENCE；PING 沒有反饋 → NO DUT FEEDBACK；反饋 CRC 錯 → fail。
+    parameter [6:0] RM_INIT_CMD = 7'h02;   // INIT 的 CMD (Excel)
+    parameter [6:0] RM_PING_CMD = 7'h08;   // PING 的 CMD (Excel)
+    reg [9:0]  rm_last_addr = 10'd0;     // 最近一次 INIT FB 回報的 Address (最後一顆 DUT)
+    reg        rm_last_ok   = 1'b0;      // 1 = 已收到 INIT FB (rm_last_addr 有效)
+    reg        rm_pend_ping = 1'b0;      // 1 = PING 已送出，等待反饋
+    real       rm_ping_t    = 0.0;
 
     reg [7:0]  rm_mem   [0:(RM_NDUT+1)*2048-1];   // rm_mem[(addr*256 + sub)*8 + k] = 該 DUT 第 k+1 個資料 byte (PAY(k+1))
     reg        rm_valid [0:(RM_NDUT+1)*256-1];    // 1 = testbench 已對 (Address, sub) 做過 SET
@@ -586,6 +595,7 @@ endtask
                 rm_d_wr[i] = 0; rm_d_ok[i] = 0; rm_d_err[i] = 0; rm_d_noref[i] = 0; rm_d_nofb[i] = 0; rm_d_skip[i] = 0;
             end
             for (i = 0; i <= RM_NDUT; i = i + 1) rm_grp[i] = 15'd0;
+            rm_last_ok = 1'b0; rm_pend_ping = 1'b0;
             for (i = 0; i < 256; i = i + 1) rm_len[i] = 4'd0;
             // sub : 資料 byte 數 (= SET PSI - 1)
             rm_len[8'h00] = 2;   // WAFER_ID (Excel row 3)
@@ -651,6 +661,11 @@ endtask
     task rm_chk_nofb;
         integer ix;
         begin
+            if (rm_pend_ping) begin
+                rm_cnt_nofb = rm_cnt_nofb + 1; rm_d_nofb[0] = rm_d_nofb[0] + 1;
+                $display("[REGMODEL] *** NO DUT FEEDBACK *** PING sent @ %0t ns : no valid feedback received (DUT absent, or idle_bits too short)", rm_ping_t);
+                rm_pend_ping = 1'b0;
+            end
             if (rm_pend) begin
                 ix = rm_ix(rm_pend_addr);
                 rm_cnt_nofb = rm_cnt_nofb + 1; rm_d_nofb[ix] = rm_d_nofb[ix] + 1;
@@ -677,7 +692,8 @@ endtask
     task rm_on_tx;
         integer j, nd, key, d, g, cnt; reg [7:0] sub, p0, p1; reg [14:0] msk; reg is_grp, addr_ok;
         begin
-            rm_chk_nofb;                                           // 上一個 READ 有沒有等到反饋
+            rm_chk_nofb;                                           // 上一個 READ / PING 有沒有等到反饋
+            if (mon_cmd == RM_INIT_CMD) rm_last_ok = 1'b0;         // 重新 INIT: 舊的「最後一顆 DUT Address」作廢，等新的 INIT FB
             is_grp  = (mon_addr >= RM_GRP_BASE && mon_addr < RM_GRP_BASE + RM_NGRP);
             addr_ok = (mon_addr >= 1 && mon_addr <= RM_NDUT);
             if (mon_cmd == RM_MCAT_CMD) begin                      // MCAT_GROUPS: 設定 instance 所屬 group
@@ -697,6 +713,8 @@ endtask
                     if (cnt == 0) $write(" (no group)");
                     $write("\n");
                 end
+            end else if (mon_cmd == RM_PING_CMD) begin             // PING: 當成 READ，等 DUT 反饋 (Address 必須 = INIT FB 的 Address)
+                rm_pend_ping = 1'b1; rm_ping_t = $realtime/1000;
             end else if ((mon_cmd == 7'h41 || mon_cmd == 7'h42) && mon_n_pay >= 1) begin
                 sub = mon_pay[0]; nd = mon_n_pay - 1;
                 if (is_grp && mon_cmd == 7'h41) begin              // READ 不能用 group 位址
@@ -753,8 +771,37 @@ endtask
         input [9:0] addr; input [6:0] cmd; input integer npay; input crc_ok;
         integer j, nd, nmax, bad, key, ix, rix; reg [7:0] sub, e, g; reg do_cmp;
         begin
-            // INIT(0x02) / IDENTIFY(0x07) / PING(0x08) / OTP_DATA(0x18) 的反饋: 只由 print_fb_packet 印出，
+            // IDENTIFY(0x07) / OTP_DATA(0x18) 的反饋: 只由 print_fb_packet 印出，
             // 不進 register model (不 compare、不算 pending READ、不報 NO REFERENCE)
+            if (cmd == RM_INIT_CMD) begin                          // INIT FB: 記下「最後一顆 DUT」的 Address
+                if (crc_ok) begin
+                    rm_last_addr = addr; rm_last_ok = 1'b1;
+                    $display("│  [REGMODEL] INIT FB : last DUT address = %0d (reference for PING feedback)", addr);
+                end else
+                    $display("│  [REGMODEL] INIT FB CRC ERROR -> last DUT address not recorded");
+            end
+            if (cmd == RM_PING_CMD) begin                          // PING FB: Address 必須 = INIT FB 的 Address
+                ix = rm_ix(addr);
+                if (!rm_pend_ping) begin
+                    rm_cnt_unexp = rm_cnt_unexp + 1;
+                    $display("│  [REGMODEL] WARNING: PING feedback from addr %0d but no PING is pending (unsolicited)", addr);
+                end else begin
+                    rm_pend_ping = 1'b0;
+                    if (!crc_ok) begin
+                        rm_cnt_skip = rm_cnt_skip + 1; rm_d_skip[ix] = rm_d_skip[ix] + 1;
+                        $display("│  [REGMODEL] PING feedback CRC ERROR -> compare skipped");
+                    end else if (!rm_last_ok) begin
+                        rm_cnt_noref = rm_cnt_noref + 1; rm_d_noref[ix] = rm_d_noref[ix] + 1;
+                        $display("│  [REGMODEL] PING feedback addr %0d : NO REFERENCE (no INIT FB received yet)", addr);
+                    end else if (addr === rm_last_addr) begin
+                        rm_cnt_ok = rm_cnt_ok + 1; rm_d_ok[ix] = rm_d_ok[ix] + 1;
+                        $display("│  [REGMODEL] PING compare OK : feedback addr %0d = INIT FB last DUT addr %0d", addr, rm_last_addr);
+                    end else begin
+                        rm_cnt_err = rm_cnt_err + 1; rm_d_err[ix] = rm_d_err[ix] + 1;
+                        $display("│  [REGMODEL] *** compare ERROR *** : PING feedback addr %0d != INIT FB last DUT addr %0d", addr, rm_last_addr);
+                    end
+                end
+            end
             if (cmd == 7'h41 && npay >= 1) begin
                 sub = fbm_pay[0]; nd = npay - 1; ix = rm_ix(addr); do_cmp = 1'b1;
                 if (rm_pend) begin
@@ -853,7 +900,7 @@ initial begin
     // [1] SET_CONFIG_SETUP
     // GUI_ITEM {"code":"SET_CONFIG_SETUP","addr":1,"idle":70,"pay":[1]}
     send_packet( // SET_CONFIG_SETUP
-        70,               // idle bits
+        60,               // idle bits
         10'b00_0000_0001, // Addr = 0x001
         3'b010,           // PSI  = 2
         7'b100_0010,      // CMD  = 0x42 SET
@@ -865,145 +912,131 @@ initial begin
     // [2] INIT
     // GUI_ITEM {"code":"INIT","addr":1,"idle":70,"pay":[]}
     send_packet_nopay( // INIT
-        770,               // idle bits
-        10'b00_0000_0001, // Addr = 0x001
+        970,               // idle bits
+        10'b00_0000_0011, // Addr = 0x001
         3'b000,           // PSI  = 0
         7'b000_0010,      // CMD  = 0x02 SET
         "INIT"
     );
-    // [3] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":1,"idle":70,"pay":[9]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        70,               // idle bits
-        10'b00_0000_0001, // Addr = 0x001
-        3'b010,           // PSI  = 2
-        7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
-        2,                // 2 payload bytes
-        8'h10, 8'h09,                           // PAY0=0x10(Sub-CMD) PAY1=0x09
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [4] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":2,"idle":70,"pay":[3]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        70,               // idle bits
-        10'b00_0000_0010, // Addr = 0x002
-        3'b010,           // PSI  = 2
-        7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
-        2,                // 2 payload bytes
-        8'h10, 8'h03,                           // PAY0=0x10(Sub-CMD) PAY1=0x03
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [5] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":3,"idle":70,"pay":[3]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        70,               // idle bits
+    // [3] MCAT_GROUPS
+    // GUI_ITEM {"code":"MCAT_GROUPS","addr":3,"idle":70,"pay":[64,0]}
+    send_packet( // MCAT_GROUPS
+        60,               // idle bits
         10'b00_0000_0011, // Addr = 0x003
         3'b010,           // PSI  = 2
-        7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
+        7'b000_1101,      // CMD  = 0x0D SET
+        "MCAT_GROUPS",
         2,                // 2 payload bytes
-        8'h10, 8'h03,                           // PAY0=0x10(Sub-CMD) PAY1=0x03
+        8'h40, 8'h00,                           // PAY0=0x40 PAY1=0x00
         8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
     );
-    // [6] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":5,"idle":70,"pay":[6]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        70,               // idle bits
-        10'b00_0000_0101, // Addr = 0x005
-        3'b010,           // PSI  = 2
+    // [4] SET_WAFER_ID
+    // GUI_ITEM {"code":"SET_WAFER_ID","addr":3,"idle":70,"pay":[3,3]}
+    send_packet( // SET_WAFER_ID
+        60,               // idle bits
+        10'b00_0000_0011, // Addr = 0x003
+        3'b011,           // PSI  = 3
         7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
-        2,                // 2 payload bytes
-        8'h10, 8'h06,                           // PAY0=0x10(Sub-CMD) PAY1=0x06
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+        "SET_WAFER_ID",
+        3,                // 3 payload bytes
+        8'h00, 8'h03, 8'h03,                    // PAY0=0x00(Sub-CMD) PAY1=0x03 PAY2=0x03
+        8'h00,8'h00,8'h00,8'h00,8'h00
     );
-    // [7] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":6,"idle":170,"pay":[6]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        170,              // idle bits
+    // [5] SET_WAFER_ID
+    // GUI_ITEM {"code":"SET_WAFER_ID","addr":4,"idle":70,"pay":[4,4]}
+    send_packet( // SET_WAFER_ID
+        60,               // idle bits
+        10'b00_0000_0100, // Addr = 0x004
+        3'b011,           // PSI  = 3
+        7'b100_0010,      // CMD  = 0x42 SET
+        "SET_WAFER_ID",
+        3,                // 3 payload bytes
+        8'h00, 8'h04, 8'h04,                    // PAY0=0x00(Sub-CMD) PAY1=0x04 PAY2=0x04
+        8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [6] SET_WAFER_ID
+    // GUI_ITEM {"code":"SET_WAFER_ID","addr":6,"idle":70,"pay":[6,6]}
+    send_packet( // SET_WAFER_ID
+        60,               // idle bits
         10'b00_0000_0110, // Addr = 0x006
-        3'b010,           // PSI  = 2
+        3'b011,           // PSI  = 3
         7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
-        2,                // 2 payload bytes
-        8'h10, 8'h06,                           // PAY0=0x10(Sub-CMD) PAY1=0x06
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+        "SET_WAFER_ID",
+        3,                // 3 payload bytes
+        8'h00, 8'h06, 8'h06,                    // PAY0=0x00(Sub-CMD) PAY1=0x06 PAY2=0x06
+        8'h00,8'h00,8'h00,8'h00,8'h00
     );
-    // [8] READ_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"READ_RLED_CHANNEL_LUT00","addr":1,"idle":170,"pay":[]}
-    send_packet( // READ_RLED_CHANNEL_LUT00
-        170,              // idle bits
-        10'b00_0000_0001, // Addr = 0x001
-        3'b001,           // PSI  = 1
-        7'b100_0001,      // CMD  = 0x41 READ
-        "READ_RLED_CHANNEL_LUT00",
-        1,                // 1 payload bytes
-        8'h10,                                  // PAY0=0x10(Sub-CMD)
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [9] READ_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"READ_RLED_CHANNEL_LUT00","addr":2,"idle":170,"pay":[]}
-    send_packet( // READ_RLED_CHANNEL_LUT00
-        170,              // idle bits
-        10'b00_0000_0010, // Addr = 0x002
-        3'b001,           // PSI  = 1
-        7'b100_0001,      // CMD  = 0x41 READ
-        "READ_RLED_CHANNEL_LUT00",
-        1,                // 1 payload bytes
-        8'h10,                                  // PAY0=0x10(Sub-CMD)
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [10] READ_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"READ_RLED_CHANNEL_LUT00","addr":3,"idle":170,"pay":[]}
-    send_packet( // READ_RLED_CHANNEL_LUT00
-        170,              // idle bits
-        10'b00_0000_0011, // Addr = 0x003
-        3'b001,           // PSI  = 1
-        7'b100_0001,      // CMD  = 0x41 READ
-        "READ_RLED_CHANNEL_LUT00",
-        1,                // 1 payload bytes
-        8'h10,                                  // PAY0=0x10(Sub-CMD)
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [11] READ_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"READ_RLED_CHANNEL_LUT00","addr":5,"idle":170,"pay":[]}
-    send_packet( // READ_RLED_CHANNEL_LUT00
-        270,              // idle bits
-        10'b00_0000_0101, // Addr = 0x005
-        3'b001,           // PSI  = 1
-        7'b100_0001,      // CMD  = 0x41 READ
-        "READ_RLED_CHANNEL_LUT00",
-        1,                // 1 payload bytes
-        8'h10,                                  // PAY0=0x10(Sub-CMD)
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
-    );
-    // [12] READ_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"READ_RLED_CHANNEL_LUT00","addr":6,"idle":170,"pay":[]}
-    send_packet( // READ_RLED_CHANNEL_LUT00
-        270,              // idle bits
+    // [7] READ_WAFER_ID
+    // GUI_ITEM {"code":"READ_WAFER_ID","addr":6,"idle":270,"pay":[]}
+    send_packet( // READ_WAFER_ID
+        370,              // idle bits
         10'b00_0000_0110, // Addr = 0x006
         3'b001,           // PSI  = 1
         7'b100_0001,      // CMD  = 0x41 READ
-        "READ_RLED_CHANNEL_LUT00",
+        "READ_WAFER_ID",
         1,                // 1 payload bytes
-        8'h10,                                  // PAY0=0x10(Sub-CMD)
+        8'h00,                                  // PAY0=0x00(Sub-CMD)
         8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
     );
-    // [13] SET_RLED_CHANNEL_LUT00
-    // GUI_ITEM {"code":"SET_RLED_CHANNEL_LUT00","addr":1,"idle":70,"pay":[9]}
-    send_packet( // SET_RLED_CHANNEL_LUT00
-        70,               // idle bits
-        10'b00_0000_0001, // Addr = 0x001
-        3'b010,           // PSI  = 2
+    // [8] READ_WAFER_ID
+    // GUI_ITEM {"code":"READ_WAFER_ID","addr":3,"idle":270,"pay":[]}
+    send_packet( // READ_WAFER_ID
+        370,              // idle bits
+        10'b00_0000_0011, // Addr = 0x003
+        3'b001,           // PSI  = 1
+        7'b100_0001,      // CMD  = 0x41 READ
+        "READ_WAFER_ID",
+        1,                // 1 payload bytes
+        8'h00,                                  // PAY0=0x00(Sub-CMD)
+        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [9] READ_WAFER_ID
+    // GUI_ITEM {"code":"READ_WAFER_ID","addr":4,"idle":270,"pay":[]}
+    send_packet( // READ_WAFER_ID
+        370,              // idle bits
+        10'b00_0000_0100, // Addr = 0x004
+        3'b001,           // PSI  = 1
+        7'b100_0001,      // CMD  = 0x41 READ
+        "READ_WAFER_ID",
+        1,                // 1 payload bytes
+        8'h00,                                  // PAY0=0x00(Sub-CMD)
+        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [10] SET_WAFER_ID
+    // GUI_ITEM {"code":"SET_WAFER_ID","addr":1008,"idle":70,"pay":[68,69]}
+    send_packet( // SET_WAFER_ID
+        60,               // idle bits
+        10'b11_1111_1110, // Addr = 0x3F0
+        3'b011,           // PSI  = 3
         7'b100_0010,      // CMD  = 0x42 SET
-        "SET_RLED_CHANNEL_LUT00",
-        2,                // 2 payload bytes
-        8'h10, 8'h09,                           // PAY0=0x10(Sub-CMD) PAY1=0x09
-        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+        "SET_WAFER_ID",
+        3,                // 3 payload bytes
+        8'h00, 8'h44, 8'h45,                    // PAY0=0x00(Sub-CMD) PAY1=0x44 PAY2=0x45
+        8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [11] READ_WAFER_ID
+    // GUI_ITEM {"code":"READ_WAFER_ID","addr":3,"idle":270,"pay":[]}
+    send_packet( // READ_WAFER_ID
+        370,              // idle bits
+        10'b00_0000_0011, // Addr = 0x003
+        3'b001,           // PSI  = 1
+        7'b100_0001,      // CMD  = 0x41 READ
+        "READ_WAFER_ID",
+        1,                // 1 payload bytes
+        8'h00,                                  // PAY0=0x00(Sub-CMD)
+        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [12] PING
+    // GUI_ITEM {"code":"PING","addr":0,"idle":290,"pay":[]}
+    send_packet_nopay( // PING
+        980,              // idle bits
+        10'b00_0000_0000, // Addr = 0x000
+        3'b000,           // PSI  = 0
+        7'b000_1000,      // CMD  = 0x08 READ
+        "PING"
     );
     // <<< PACKET_GUI_END
+    
 
     $display("\n=== All %0d TX packets done, %0d DUT feedback packets seen ===",
              pkt_count, fb_pkt_count);
