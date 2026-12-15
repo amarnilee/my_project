@@ -1,0 +1,71 @@
+# GitHub Actions: Excel (AI-instruction.xlsx) 改版 -> Pull Request -> 自動檢查 -> 合併後交付
+# 對應 .gitlab-ci.yml (GitHub 不會讀 .gitlab-ci.yml, 只讀 .github/workflows/*.yml)
+# 只有一個 .v 時改 V_FILES 即可; 多個 .v 用空白隔開。
+name: manchester-tb-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['*']
+  workflow_dispatch:
+    inputs:
+      run_full_sim:
+        description: '跑完整模擬 (full_sim, 需 self-hosted runner)'
+        type: boolean
+        default: false
+
+env:
+  XLSX: AI-instruction.xlsx
+  V_FILES: manchester_packet_gen_SDA_SCL_port_3_regmodel_daisy5.v
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq iverilog
+          pip install -q openpyxl
+      - name: "1. excel_snapshot (Excel 改了, 快照也要更新)"
+        run: python3 ci/xlsx_snapshot.py --check "$XLSX" ci/AI-instruction.snapshot.txt
+      - name: "excel_diff_report (只顯示, 不 fail)"
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          git diff --stat "origin/${{ github.base_ref }}" -- ci/AI-instruction.snapshot.txt || true
+          git diff -U0 "origin/${{ github.base_ref }}" -- ci/AI-instruction.snapshot.txt | tee excel_diff.txt || true
+          { echo '### Excel snapshot diff'; echo '```diff'; cat excel_diff.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: "2. regmodel_regen_check"
+        run: python3 ci/check_regen.py "$XLSX" $V_FILES
+      - name: "2. send_packet_check"
+        run: python3 ci/check_send_packet.py "$XLSX" $V_FILES
+      - name: "3. regmodel_selftest"
+        run: for f in $V_FILES; do python3 ci/selftest_regmodel.py "$XLSX" "$f"; done
+
+  # 完整 testbench 需要公司模擬器 (VCS/Xcelium...): 在 self-hosted runner 上手動觸發
+  full_sim:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_full_sim
+    needs: checks
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "TODO: 換成公司的模擬指令, 並檢查 log 內 'ALL COMPARES PASSED'"
+          echo "例如: ./run_sim.sh | tee sim.log && grep -q 'ALL COMPARES PASSED' sim.log"
+
+  deliver:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p release && cp $V_FILES ci/AI-instruction.snapshot.txt "$XLSX" release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manchester-tb-${{ github.ref_name }}-${{ github.sha }}
+          path: release/
