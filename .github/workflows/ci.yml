@@ -17,7 +17,7 @@ on:
 
 env:
   XLSX: AI-instruction.xlsx
-  V_FILES: manchester_packet_gen_SDA_SCL_port_3_regmodel_daisy5.v
+  V_FILES: manchester_packet_gen_SDA_SCL_port_3_regmodel_daisy.v
 
 jobs:
   checks:
