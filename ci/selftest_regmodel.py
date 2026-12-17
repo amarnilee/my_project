@@ -80,8 +80,15 @@ def pick_sim():
     return None
 
 
+VERBOSE = os.environ.get('SELFTEST_VERBOSE') == '1'   # 1 = 印出模擬器指令與完整輸出 (編譯 + 模擬)
+
+
 def _run(cmd, cwd):
-    return subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    r = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    if VERBOSE:
+        print('---- $ %s   (cwd=%s, exit=%d)' % (' '.join(cmd), cwd, r.returncode))
+        print(r.stdout)
+    return r
 
 
 def run_sim(sim, src, d):
@@ -130,6 +137,8 @@ def main(a):
               '本機沒有模擬器可略過；GitHub CI 會自動安裝 iverilog 再跑。'
               '要強制失敗請設環境變數 SELFTEST_REQUIRE=1，指定模擬器請設 SIM=iverilog|xrun|vcs|vsim')
         return 1 if os.environ.get('SELFTEST_REQUIRE') == '1' else 0
+    if VERBOSE:
+        print('---- simulator: %s   work dir: %s   (selftest.v = %s)' % (sim, d, src))
     log = run_sim(sim, src, d)
     if log is None:
         return 1
