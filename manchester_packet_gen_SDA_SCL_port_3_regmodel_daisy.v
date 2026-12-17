@@ -958,7 +958,7 @@ initial begin
     // GUI_ITEM {"code":"SET_CONFIG_SETUP","addr":1,"idle":70,"pay":[1]}
     send_packet( // SET_CONFIG_SETUP
         70,               // idle bits
-        10'b00_0000_0000, // Addr = 0x000
+        10'b00_0000_0001, // Addr = 0x001
         3'b010,           // PSI  = 2
         7'b100_0010,      // CMD  = 0x42 SET
         "SET_CONFIG_SETUP",
@@ -969,8 +969,8 @@ initial begin
     // [2] INIT
     // GUI_ITEM {"code":"INIT","addr":1,"idle":70,"pay":[]}
     send_packet_nopay( // INIT
-        970,               // idle bits
-        10'b00_0000_0010, // Addr = 0x001
+        70,               // idle bits
+        10'b00_0000_0001, // Addr = 0x001
         3'b000,           // PSI  = 0
         7'b000_0010,      // CMD  = 0x02 SET
         "INIT"
@@ -1014,7 +1014,7 @@ initial begin
     // [6] SET_WAFER_ID
     // GUI_ITEM {"code":"SET_WAFER_ID","addr":6,"idle":70,"pay":[6,6]}
     send_packet( // SET_WAFER_ID
-        170,               // idle bits
+        70,               // idle bits
         10'b00_0000_0110, // Addr = 0x006
         3'b011,           // PSI  = 3
         7'b100_0010,      // CMD  = 0x42 SET
@@ -1026,7 +1026,7 @@ initial begin
     // [7] READ_WAFER_ID
     // GUI_ITEM {"code":"READ_WAFER_ID","addr":6,"idle":270,"pay":[]}
     send_packet( // READ_WAFER_ID
-        370,              // idle bits
+        270,              // idle bits
         10'b00_0000_0110, // Addr = 0x006
         3'b001,           // PSI  = 1
         7'b100_0001,      // CMD  = 0x41 READ
@@ -1038,7 +1038,7 @@ initial begin
     // [8] READ_WAFER_ID
     // GUI_ITEM {"code":"READ_WAFER_ID","addr":3,"idle":270,"pay":[]}
     send_packet( // READ_WAFER_ID
-        370,              // idle bits
+        270,              // idle bits
         10'b00_0000_0011, // Addr = 0x003
         3'b001,           // PSI  = 1
         7'b100_0001,      // CMD  = 0x41 READ
@@ -1050,7 +1050,7 @@ initial begin
     // [9] READ_WAFER_ID
     // GUI_ITEM {"code":"READ_WAFER_ID","addr":4,"idle":270,"pay":[]}
     send_packet( // READ_WAFER_ID
-        370,              // idle bits
+        270,              // idle bits
         10'b00_0000_0100, // Addr = 0x004
         3'b001,           // PSI  = 1
         7'b100_0001,      // CMD  = 0x41 READ
@@ -1074,13 +1074,25 @@ initial begin
     // [11] READ_WAFER_ID
     // GUI_ITEM {"code":"READ_WAFER_ID","addr":3,"idle":270,"pay":[]}
     send_packet( // READ_WAFER_ID
-        370,              // idle bits
+        270,              // idle bits
         10'b00_0000_0011, // Addr = 0x003
         3'b001,           // PSI  = 1
         7'b100_0001,      // CMD  = 0x41 READ
         "READ_WAFER_ID",
         1,                // 1 payload bytes
         8'h00,                                  // PAY0=0x00(Sub-CMD)
+        8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
+    );
+    // [12] NEW_STATUS
+    // GUI_ITEM {"code":"NEW_STATUS","addr":1,"idle":104,"auto":true,"pay":[]}
+    send_packet( // NEW_STATUS
+        104,              // idle bits
+        10'b00_0000_0001, // Addr = 0x001
+        3'b001,           // PSI  = 1
+        7'b100_0001,      // CMD  = 0x41 READ
+        "NEW_STATUS",
+        1,                // 1 payload bytes
+        8'h62,                                  // PAY0=0x62(Sub-CMD)
         8'h00,8'h00,8'h00,8'h00,8'h00,8'h00,8'h00
     );
     // <<< PACKET_GUI_END
