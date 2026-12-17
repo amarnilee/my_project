@@ -597,6 +597,7 @@ endtask
                         8'h4A: rm_fb_name = "ADC_TEMPERATURE";
                         8'h60: rm_fb_name = "COMMUNICATION_STATUS";
                         8'h61: rm_fb_name = "ANALOG_STATUS";
+                        8'h62: rm_fb_name = "NEW_STATUS";
                         8'h80: rm_fb_name = "CMOS_DRV";
                         8'h81: rm_fb_name = "LVDS_SR_ADJUST";
                         default: rm_fb_name = "(unknown Sub-CMD)";
